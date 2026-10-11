@@ -66,5 +66,10 @@ with the wrong speeds; a 2 mm3/s volumetric cap made estimates ~4x too long). Fl
   script that makes them, so the folder tree is the assembly tree. `world=True` adds `<name>_world.stl` (assembly
   coordinates). For an `stl/` folder per part, pass `out/"stl"`. **STL is canonical** - 3mf transfers between tools
   have dropped parts.
+- **An assembly gets ONE `<thing>_assembled.stl`**: every part in place, as separate shells, for looking at - never
+  sliced. Fewer files than a `_world` copy of every part. A script that needs a part in place loads its print STL
+  and moves it back: the print mesh is a moved copy of the placed one, so solve the rigid motion once
+  (`trimesh.registration.procrustes(print_vertices - bounds_min, placed_vertices, reflection=False, scale=False)`)
+  and keep the matrix in a layout file.
 - `3mf/<plate>.3mf` - one per plate, parts already placed.
 - Pictures: assembly render, section, plate render (`blender-render` skill).
