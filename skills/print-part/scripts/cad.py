@@ -77,6 +77,25 @@ def prism(pts, a0, a1, axis=0):
         j = (i + 1) % n; F += [[i, j, n + j], [i, n + j, n + i]]
     m = trimesh.Trimesh(np.array(V, float), np.array(F)); m.merge_vertices(); trimesh.repair.fix_normals(m); return m
 
+def loft_sq(x, y, z0, z1, w0, w1, sections=4):
+    """A frustum with a REGULAR POLYGON section, w0 across flats at z0 and w1 at z1.
+
+    sections=4 is a square obelisk shaft or a pyramid; 3 is a tetrahedral cap; 8 an octagonal
+    post. Set w1 tiny rather than 0 for a point - a zero-width top makes four coincident
+    vertices and manifold3d will not call the result a volume."""
+    import numpy as _np
+    a = _np.linspace(0, 2*_np.pi, sections, endpoint=False) + _np.pi/sections
+    r0, r1 = w0/2/math.cos(math.pi/sections), w1/2/math.cos(math.pi/sections)
+    V = [[x + r0*math.cos(t), y + r0*math.sin(t), z0] for t in a]
+    V += [[x + r1*math.cos(t), y + r1*math.sin(t), z1] for t in a]
+    n = sections; F = []
+    for i in range(n):
+        j = (i+1) % n
+        F += [[i, j, n+j], [i, n+j, n+i]]
+    for i in range(1, n-1): F += [[0, i+1, i], [n, n+i, n+i+1]]
+    m = trimesh.Trimesh(_np.array(V, float), _np.array(F)); m.merge_vertices()
+    trimesh.repair.fix_normals(m); return m
+
 def extrude(poly, h, z0=0.0):
     """shapely Polygon -> solid of height h from z0. Put HOLES in afterwards with diff() in 3D: holes baked into the
     2D polygon can crack the triangulation (a thin ring around a hole comes out broken)."""
@@ -98,13 +117,110 @@ def to_bed(m):
     """copy moved so its bounding box starts at the origin (how it lies on the bed)"""
     p = m.copy(); p.apply_translation(-p.bounds[0]); return p
 
-def export(m, name, out):
-    """write <out>/stl/<name>_world.stl (assembly coordinates, for clash checks and renders) and
-    <out>/stl/<name>.stl (moved onto the bed). STL is the canonical output: 3mf transfers have failed before."""
-    d = Path(out)/"stl"; d.mkdir(parents=True, exist_ok=True)
-    m.export(str(d/f"{name}_world.stl")); p = to_bed(m); p.export(str(d/f"{name}.stl")); return p
+def export(m, name, out, world=False):
+    """write <out>/<name>.stl, moved onto the bed - the file you slice.
+
+    FLAT, in `out` itself: generated parts sit beside the script that makes
+    them, so the folder tree is the assembly tree.
+
+    `world=True` also writes <name>_world.stl in assembly coordinates. It is
+    OPT-IN because it doubles the files in every part folder, and the thing
+    that used to need it - the node assembly - now builds from the generators
+    in memory instead, which cannot go stale.
+    """
+    d = Path(out); d.mkdir(parents=True, exist_ok=True)
+    if world:
+        m.export(str(d/f"{name}_world.stl"))
+    p = to_bed(m); p.export(str(d/f"{name}.stl")); return p
 
 # ---------------------------------------------------------------- checks (print them, every run)
+def csink(center, direction, head_d=6.0, sections=48):
+    """A 90 degree countersink: head_d wide at the surface, closing to a point
+    head_d/2 in. `direction` points INTO the material.
+
+    The mouth starts 0.5 mm OUTSIDE the face. A cutter ending exactly on a
+    face leaves a skin across the hole.
+
+    ROTATED HALF A SECTION, and that is not cosmetic. A countersink cone has
+    to cross its own shank's radius somewhere, and zcyl() draws the shank as a
+    48-gon. Draw the cone as a 48-gon IN THE SAME PHASE and the crossing
+    circle lands on 48 pairs of vertices microns apart - fine in float64,
+    merged into non-manifold vertices by the float32 of an STL. On a 2.5 mm
+    plate with one M3 hole:
+
+        hole 48-gon, cone 48  ->  disk euler 32, NOT watertight
+        hole 48-gon, cone 96  ->  disk euler 32, NOT watertight   (2 x 48)
+        hole 48-gon, cone 47  ->  clean
+        hole 48-gon, cone 48 rotated half a step  ->  clean
+
+    So it is phase, not resolution, and half a step is the fix that does not
+    depend on picking a count coprime to someone else's."""
+    h = head_d/2 + 0.5
+    c = trimesh.creation.cone(radius=h, height=h, sections=sections)
+    c = rot_z(c, 180.0/sections)
+    d = np.asarray(direction, dtype=float); d = d/np.linalg.norm(d)
+    c.apply_transform(trimesh.geometry.align_vectors([0, 0, 1], d))
+    c.apply_translation(np.asarray(center, dtype=float) - 0.5*d)
+    return c
+
+def screw_hole(center, direction, head_d=6.0, shank_d=3.4, depth=6.0, sections=48):
+    """A countersunk screw hole as ONE revolved solid: head cone and shank in
+    a single surface, no boolean between them.
+
+    `center` is on the face the head sinks into, `direction` points INTO the
+    material. The mouth starts 0.5 mm outside the face - a cutter ending
+    exactly on a face leaves a skin across the hole.
+
+    USE THIS INSTEAD OF cyl() + csink(). Two overlapping cutters make the
+    cone cross the shank's cylinder, and that crossing circle is a trap with
+    two different faces depending on how the booleans are ordered:
+
+      both cut in ONE diff        the cone never meets the shank in the
+                                  result, but manifold3d corrupts the solid
+                                  when the axis is not z. On a y-axis hole a
+                                  DIFFERENCE made the part 982 mm3 BIGGER,
+                                  and a later intersection claimed 1067 mm3
+                                  of it lay inside a neighbour, at points
+                                  where solid_at() says it has no material.
+      shank first, cone second    the volume is right, but the crossing lands
+                                  on 48 vertex pairs microns apart. float64
+                                  keeps them, the float32 of an STL merges
+                                  them, and the part is non-manifold on disk
+                                  while reading watertight in memory. No
+                                  section count escapes it: 47, 49, 96, 37
+                                  and 23 against a 48-gon shank all failed,
+                                  each with its own wrong disk euler.
+
+    A revolve has no crossing to land badly. One cutter, one surface,
+    watertight on every axis - and the disk mesh matches memory, which is the
+    only test that counts.
+
+    The 90 degree head means the radius falls 1:1 with depth, so the cone
+    meets the shank at (head_d - shank_d)/2 in."""
+    hr, sr = head_d / 2.0, shank_d / 2.0
+    prof = np.array([[0.0, -0.5], [hr + 0.5, -0.5], [sr, hr - sr + 0.5],
+                     [sr, depth], [0.0, depth]])
+    c = trimesh.creation.revolve(prof, sections=sections)
+    d = np.asarray(direction, dtype=float); d = d/np.linalg.norm(d)
+    c.apply_transform(trimesh.geometry.align_vectors([0, 0, 1], d))
+    c.apply_translation(np.asarray(center, dtype=float))
+    return c
+
+def assemble_up(start, extra=()):
+    """Run the nearest ancestor assemble.py, so changing one part refreshes the
+    node preview it belongs to.
+
+    The folder tree is the assembly tree, so "the node above me" is just the
+    first parent directory holding an assemble.py. Returns its exit code, or 0
+    if this part is not under a node that has one."""
+    import subprocess
+    for d in [Path(start), *Path(start).parents]:
+        a = d/"assemble.py"
+        if a.is_file():
+            print(f"\n  refreshing {d.name} assembly -> {a}")
+            return subprocess.call([str(a), *extra])
+    return 0
+
 def bodies(m):
     return len(m.split(only_watertight=False))
 
@@ -118,6 +234,56 @@ def overlap(a, b):
     """intersection volume in mm3 (0 if the bounding boxes don't even touch)"""
     if not ((a.bounds[0] < b.bounds[1]).all() and (b.bounds[0] < a.bounds[1]).all()): return 0.0
     return inter(a, b).volume
+
+def real_overlap(a, b, samples=5):
+    """Intersection volume with the boolean's PHANTOM BODIES thrown out.
+
+    overlap() alone cannot be trusted where two parts meet on a shared plane.
+    A lap lying flat against a wall gives manifold3d a large coplanar face
+    pair, and drilling a bolt hole puts a circle on it; the intersection then
+    mis-resolves and reports a solid chunk of the NEIGHBOUR as overlap. On
+    one assembly it read 543.36 mm3 between a plate's lip and the channel it
+    rests on - and solid_at() says the plate has no material anywhere in
+    it. Moving the plate 0.01 mm off the shared plane drops the same
+    measurement to 0.20 mm3; moving it 0.05 mm INTO the channel gives
+    18.77 mm3, which is the honest rate for 375 mm2 of contact. So the real
+    overlap at zero offset is zero.
+
+    That number got a working joint deleted from this design once. The test
+    that catches it is point membership: a phantom body is not inside both
+    meshes, so sample each body and keep only the ones that are.
+
+    Slivers thinner than the sampling can still slip through, which is what
+    the caller's contact-noise tolerance is for - this removes the big lies,
+    not the small ones.
+
+    Boxes that do not even TOUCH cannot share a body, phantom or real, so
+    they skip the boolean - most pairs in an assembly's clash check are like
+    that. Touching boxes still go through: a shared plane is exactly where
+    the phantoms come from."""
+    if ((a.bounds[1] < b.bounds[0]) | (b.bounds[1] < a.bounds[0])).any():
+        return 0.0
+    it = inter(a, b)
+    if it.volume == 0.0:
+        return 0.0
+    total = 0.0
+    for body in it.split(only_watertight=False):
+        if abs(body.volume) < 1e-9:
+            continue
+        # INTERIOR points. body.sample() samples the SURFACE, and a phantom
+        # body's surface lies on the real part's own faces, so every sample
+        # read as inside and the phantom survived the filter. volume_mesh()
+        # rejection-samples the inside, which is the question being asked.
+        pts = [body.centroid, (body.bounds[0] + body.bounds[1]) / 2.0]
+        try:
+            pts += list(trimesh.sample.volume_mesh(body, samples))
+        except Exception:
+            pass
+        ina, inb = solid_at(a, pts), solid_at(b, pts)
+        hits = sum(1 for x, y in zip(ina, inb) if x and y)
+        if hits * 2 > len(pts):          # majority, not any
+            total += abs(body.volume)
+    return total
 
 def worst_overlap(parts, neighbours):
     return max((overlap(p, q) for p in parts for q in neighbours), default=0.0)

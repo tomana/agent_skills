@@ -25,8 +25,9 @@ re-running. This loop has been very effective: most iterations are one edit, one
 Dependency line that covers all of it:
 `dependencies = ["trimesh","numpy","manifold3d","shapely","mapbox-earcut","networkx","scipy","rtree","lxml","matplotlib"]`
 
-`scripts/cad.py` has the helpers (boxes, cylinders, convex prisms, hex nut traps, booleans, export, the checks,
-the fastener table, `bolt_length()`); `scripts/plate.py` packs parts onto plates and writes the 3mf;
+`scripts/cad.py` has the helpers (boxes, cylinders, convex prisms, square frustums `loft_sq`, hex nut traps,
+countersinks `csink` and `screw_hole`, booleans, export, the checks incl. `real_overlap`, the fastener table,
+`bolt_length()`); `scripts/plate.py` packs parts onto plates and writes the 3mf;
 `scripts/example_bracket.py` is a complete worked part - start by copying it.
 
 ## The loop
@@ -61,6 +62,8 @@ the fastener table, `bolt_length()`); `scripts/plate.py` packs parts onto plates
   break-away supports, sharing bolts, nesting parts, coupons.
 - `reference/printing.md` - beds, PETG settings, first layers, why the agent doesn't slice.
 - `reference/gotchas.md` - the trimesh / manifold / shapely traps that cost time.
+- `reference/artwork.md` - SVG drawings and text onto a part (`svgpoly`, `svgmark`, `textsvg`): the
+  painter's model, compound paths, sizing a set of drawings, the disk cache.
 
 ## Don't
 
