@@ -37,6 +37,8 @@ render({1: [...parts], 2: [...parts, (cover, "cover")]}, colors, camera, "steps.
        panels=[(1, "without the cover"), (2, "with the cover")])
 ```
 
+For a cleaner flat-pack-manual look (black outlines and folds on white, no Blender), see `line-drawing`.
+
 ## Name everything the user will talk about
 
 Pictures are where the user and the agent agree on words. Every object with a name gets a callout: a box beside
