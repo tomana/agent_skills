@@ -6,6 +6,7 @@
 |---|---|---|---|
 | Bambu A1 Mini | 180 x 180 | **<= 172** in X and Y (a 177.5 mm piece produced G-code the nozzle couldn't reach) | 4 mm |
 | Creality K1 Max | 300 x 300 | ~290 (not measured) | 5 mm |
+| Bambu A2L | 330 x 320 (325 tall); one nozzle; a bed slinger (prop tall parts on small footprints) | not measured | - |
 
 Say **which 3mf goes to which printer** when there is more than one.
 
